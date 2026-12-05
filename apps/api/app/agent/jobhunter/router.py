@@ -3,6 +3,14 @@ import uuid
 
 from pathlib import Path
 
+from app.agent.jobhunter.collectors.collection_service import (
+    CollectionService,
+)
+from app.agent.jobhunter.collectors.registry import CollectorRegistry
+from app.agent.jobhunter.collectors.schemas import (
+    CollectionTaskInput,
+)
+
 from app.agent.jobhunter.services.job_file_import_service import (
     import_job_file,
     MAX_FILE_SIZE,
@@ -496,4 +504,24 @@ def get_resume_analysis(analysis_id: int):
     return {
         "success": True,
         "data": result
+    }
+
+
+@router.post("/collect")
+async def collect_jobs(payload: CollectionTaskInput):
+    """执行岗位采集任务"""
+    result = await CollectionService.run_task(payload)
+
+    return {
+        "success": result.status.value != "failed",
+        "data": result.model_dump(mode="json"),
+    }
+
+
+@router.get("/collect/platforms")
+def list_collection_platforms():
+    """查询已注册的岗位采集平台"""
+    return {
+        "success": True,
+        "data": CollectorRegistry.list_platforms(),
     }
