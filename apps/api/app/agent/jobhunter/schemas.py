@@ -100,3 +100,20 @@ class JobDetail(BaseSchema):
     match_score: float = 0
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
+
+
+class JobBatchInput(BaseSchema):
+    """批量岗位保存请求"""
+    jobs: List[JobInput] = Field(
+        min_length=1,
+        max_length=200
+    )
+
+
+class JobListResponse(BaseSchema):
+    """岗位分页响应"""
+    success: bool = True
+    total: int = 0
+    page: int = 1
+    page_size: int = 20
+    data: List[JobDetail] = Field(default_factory=list)

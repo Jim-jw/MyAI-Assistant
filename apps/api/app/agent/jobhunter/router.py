@@ -3,6 +3,16 @@ import uuid
 
 from pathlib import Path
 
+from app.agent.jobhunter.schemas import JobBatchInput
+from app.agent.jobhunter.services.job_service import (
+    save_job,
+    save_jobs,
+    get_job,
+    list_jobs,
+    delete_job,
+    get_job_statistics,
+)
+
 from fastapi import (
     UploadFile,
     File,
@@ -28,6 +38,148 @@ router = APIRouter(
 )
 
 init_db()
+
+
+# ==============================
+# 岗位管理 API
+# ==============================
+
+@router.post("/jobs")
+def create_job(job: JobInput):
+    """保存单个岗位"""
+    try:
+        result = save_job(job.model_dump())
+
+        return {
+            "success": True,
+            "data": result,
+        }
+
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/jobs/batch")
+def create_jobs(payload: JobBatchInput):
+    """批量保存岗位"""
+    result = save_jobs([
+        job.model_dump()
+        for job in payload.jobs
+    ])
+
+    return result
+
+
+@router.get("/jobs/statistics")
+def job_statistics():
+    """岗位统计"""
+    return {
+        "success": True,
+        "data": get_job_statistics(),
+    }
+
+
+@router.get("/jobs")
+def query_jobs(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=200),
+    city: str = Query(default=""),
+    source: str = Query(default=""),
+    keyword: str = Query(default=""),
+):
+    """分页查询岗位"""
+    result = list_jobs(
+        page=page,
+        page_size=page_size,
+        city=city,
+        source=source,
+        keyword=keyword,
+    )
+
+    return {
+        "success": True,
+        **result,
+    }
+
+
+@router.get("/jobs/{job_id}")
+def query_job_detail(job_id: int):
+    """查询岗位详情"""
+    job = get_job(job_id)
+
+    if not job:
+        raise HTTPException(
+            status_code=404,
+            detail="岗位不存在",
+        )
+
+    return {
+        "success": True,
+        "data": job,
+    }
+
+
+@router.delete("/jobs/{job_id}")
+def remove_job(job_id: int):
+    """删除岗位"""
+    deleted = delete_job(job_id)
+
+    if not deleted:
+        raise HTTPException(
+            status_code=404,
+            detail="岗位不存在",
+        )
+
+    return {
+        "success": True,
+        "message": "岗位删除成功",
+    }
+
+
+@router.post("/jobs/{job_id}/match")
+def match_saved_job(job_id: int):
+    """计算已保存岗位与求职档案的匹配度"""
+
+    job = get_job(job_id)
+
+    if not job:
+        raise HTTPException(
+            status_code=404,
+            detail="岗位不存在",
+        )
+
+    with get_db() as conn:
+        row = conn.execute(
+            """
+            SELECT *
+            FROM candidate_profiles
+            ORDER BY id DESC
+            LIMIT 1
+            """
+        ).fetchone()
+
+    if not row:
+        raise HTTPException(
+            status_code=400,
+            detail="请先创建求职档案",
+        )
+
+    profile = dict(row)
+
+    try:
+        profile["skills"] = json.loads(
+            profile.get("skills") or "[]"
+        )
+    except (ValueError, TypeError):
+        profile["skills"] = []
+
+    result = calculate_match(profile, job)
+
+    return {
+        "success": True,
+        "data": result,
+    }
+
 
 
 @router.post("/profile")
