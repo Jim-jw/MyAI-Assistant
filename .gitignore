@@ -1,0 +1,107 @@
+
+# ==============================
+# Environment & Secrets
+# ==============================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+credentials/
+
+# ==============================
+# Python
+# ==============================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Virtual Environments
+.venv/
+venv/
+env/
+
+# ==============================
+# IDE & Editor
+# ==============================
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+
+# ==============================
+# Logs & Runtime
+# ==============================
+*.log
+logs/
+tmp/
+temp/
+*.pid
+
+# ==============================
+# Database
+# ==============================
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+
+# ==============================
+# JobHunter AI - Personal Data
+# ==============================
+data/uploads/
+data/jobhunter/
+!data/uploads/.gitkeep
+!data/jobhunter/.gitkeep
+
+# Resume Files
+*.pdf
+*.doc
+*.docx
+
+# ==============================
+# Browser Automation
+# ==============================
+playwright/.auth/
+browser_data/
+browser_profiles/
+user_data/
+chrome_profile/
+storage_state.json
+auth.json
+
+# ==============================
+# Test & Coverage
+# ==============================
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+
+# ==============================
+# Frontend
+# ==============================
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+dist/
+.nuxt/
+.output/
+
+# ==============================
+# OS
+# ==============================
+.Trashes
+.AppleDouble
+.LSOverride
+Thumbs.db
