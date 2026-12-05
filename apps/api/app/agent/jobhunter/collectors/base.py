@@ -1,6 +1,7 @@
 
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional
+import inspect
 
 
 class BaseCollector(ABC):
@@ -33,17 +34,20 @@ class BaseCollector(ABC):
         """释放采集器资源。"""
         raise NotImplementedError
 
+    
     async def collect(
         self,
         keyword: str,
         city: str = "",
         max_pages: int = 1,
+        progress_callback=None,
         **kwargs
     ) -> List[Dict[str, Any]]:
         """
         执行多页岗位采集。
 
         返回原始岗位数据，不负责数据库保存。
+        支持通过 progress_callback 报告分页进度。
         """
 
         if not keyword or not keyword.strip():
@@ -65,11 +69,22 @@ class BaseCollector(ABC):
                     **kwargs
                 )
 
+                if jobs:
+                    results.extend(jobs)
+
+                if progress_callback:
+                    callback_result = progress_callback(
+                        page,
+                        max_pages,
+                        len(results),
+                    )
+
+                    if inspect.isawaitable(callback_result):
+                        await callback_result
+
                 if not jobs:
                     break
-
-                results.extend(jobs)
-
+                
         finally:
             await self.close()
 

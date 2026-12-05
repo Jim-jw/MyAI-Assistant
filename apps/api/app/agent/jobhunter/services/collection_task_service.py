@@ -42,6 +42,10 @@ def start_task(task_id):
             """
             UPDATE collection_tasks
             SET status = 'running',
+                current_page = 0,
+                total_pages = max_pages,
+                progress = 0,
+                progress_message = '正在初始化采集器',
                 started_at = CURRENT_TIMESTAMP,
                 updated_at = CURRENT_TIMESTAMP
             WHERE task_id = ?
@@ -50,9 +54,52 @@ def start_task(task_id):
         )
 
 
+def update_task_progress(
+    task_id,
+    current_page,
+    total_pages,
+    progress,
+    progress_message,
+):
+    """更新采集任务执行进度。"""
+
+    with get_db() as conn:
+        conn.execute(
+            """
+            UPDATE collection_tasks
+            SET current_page = ?,
+                total_pages = ?,
+                progress = ?,
+                progress_message = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE task_id = ?
+              AND status = 'running'
+            """,
+            (
+                current_page,
+                total_pages,
+                progress,
+                progress_message,
+                task_id,
+            )
+        )
+
 def complete_task(task_id, result):
-    """保存任务执行结果"""
+    """保存任务执行结果及最终进度。"""
     errors = getattr(result, "errors", []) or []
+
+    status = (
+        result.status.value
+        if hasattr(result.status, "value")
+        else result.status
+    )
+
+    if status == "completed":
+        progress_message = "采集任务执行完成"
+    elif status == "partial":
+        progress_message = "采集任务执行完成，部分岗位保存失败"
+    else:
+        progress_message = "采集任务执行失败"
 
     with get_db() as conn:
         conn.execute(
@@ -64,37 +111,52 @@ def complete_task(task_id, result):
                 duplicate_count = ?,
                 failed_count = ?,
                 errors_json = ?,
+                progress = CASE
+                    WHEN ? IN ('completed', 'partial') THEN 100
+                    ELSE progress
+                END,
+                progress_message = CASE
+                    WHEN ? IN ('completed', 'partial') THEN ?
+                    ELSE progress_message
+                END,
                 finished_at = CURRENT_TIMESTAMP,
                 updated_at = CURRENT_TIMESTAMP
             WHERE task_id = ?
             """,
             (
-                result.status.value if hasattr(result.status, "value") else result.status,
+                status,
                 result.total_collected,
                 result.saved_count,
                 result.duplicate_count,
                 result.failed_count,
                 json.dumps(errors, ensure_ascii=False),
-                task_id
+                status,
+                status,
+                progress_message,
+                task_id,
             )
         )
 
 
 def fail_task(task_id, error):
-    """记录任务异常"""
+    """记录任务异常，保留最后一次有效进度。"""
+    error_message = str(error)
+
     with get_db() as conn:
         conn.execute(
             """
             UPDATE collection_tasks
             SET status = 'failed',
                 errors_json = ?,
+                progress_message = ?,
                 finished_at = CURRENT_TIMESTAMP,
                 updated_at = CURRENT_TIMESTAMP
             WHERE task_id = ?
             """,
             (
-                json.dumps([str(error)], ensure_ascii=False),
-                task_id
+                json.dumps([error_message], ensure_ascii=False),
+                "任务执行失败：" + error_message,
+                task_id,
             )
         )
 

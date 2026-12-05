@@ -183,7 +183,32 @@ def init_db():
                     )
                 )
 
-        # 9. 建立索引
+
+        # 9. 兼容旧版 collection_tasks 表
+        task_columns = {
+            row[1]
+            for row in conn.execute(
+                "PRAGMA table_info(collection_tasks)"
+            ).fetchall()
+        }
+
+        task_new_columns = {
+            "current_page": "INTEGER DEFAULT 0",
+            "total_pages": "INTEGER DEFAULT 0",
+            "progress": "INTEGER DEFAULT 0",
+            "progress_message": "TEXT DEFAULT '等待执行'",
+        }
+
+        for column, definition in task_new_columns.items():
+            if column not in task_columns:
+                conn.execute(
+                    "ALTER TABLE collection_tasks ADD COLUMN {} {}".format(
+                        column,
+                        definition
+                    )
+                )
+
+        # 10. 建立索引
         conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_jobs_city
             ON jobs(city)

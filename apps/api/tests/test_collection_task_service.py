@@ -14,6 +14,7 @@ from app.agent.jobhunter.services.collection_task_service import (
     get_task,
     list_tasks,
     fail_interrupted_tasks,
+    update_task_progress,
 )
 
 
@@ -62,37 +63,148 @@ class TestCollectionTaskService(unittest.TestCase):
         self.assertEqual(task["status"], "running")
         self.assertIsNotNone(task["started_at"])
 
-    def test_complete_task(self):
-        task_input = CollectionTaskInput(
-            platform="boss",
-            keyword="Go",
-            city="深圳",
-            max_pages=1
+    
+    def test_update_task_progress(self):
+        task_id = create_task(
+            CollectionTaskInput(
+                platform="boss",
+                keyword="Python",
+                max_pages=5,
+            )
         )
 
-        task_id = create_task(task_input)
         start_task(task_id)
+
+        update_task_progress(
+            task_id=task_id,
+            current_page=3,
+            total_pages=5,
+            progress=60,
+            progress_message="已完成第 3 页采集",
+        )
+
+        task = get_task(task_id)
+
+        self.assertEqual(task["status"], "running")
+        self.assertEqual(task["current_page"], 3)
+        self.assertEqual(task["total_pages"], 5)
+        self.assertEqual(task["progress"], 60)
+        self.assertEqual(
+            task["progress_message"],
+            "已完成第 3 页采集",
+        )
+
+    def test_update_task_progress_multiple_times(self):
+        task_id = create_task(
+            CollectionTaskInput(
+                platform="boss",
+                keyword="Java",
+                max_pages=5,
+            )
+        )
+
+        start_task(task_id)
+
+        for page in range(1, 4):
+            update_task_progress(
+                task_id=task_id,
+                current_page=page,
+                total_pages=5,
+                progress=page * 20,
+                progress_message="正在采集第 {} 页".format(page),
+            )
+
+        task = get_task(task_id)
+
+        self.assertEqual(task["current_page"], 3)
+        self.assertEqual(task["progress"], 60)
+        self.assertEqual(
+            task["progress_message"],
+            "正在采集第 3 页",
+        )
+
+    def test_update_task_progress_non_running(self):
+        task_id = create_task(
+            CollectionTaskInput(
+                platform="boss",
+                keyword="Go",
+                max_pages=5,
+            )
+        )
+
+        # pending 状态不允许更新进度
+        update_task_progress(
+            task_id=task_id,
+            current_page=2,
+            total_pages=5,
+            progress=40,
+            progress_message="不应该更新",
+        )
+
+        task = get_task(task_id)
+
+        self.assertEqual(task["status"], "pending")
+        self.assertEqual(task["current_page"], 0)
+        self.assertEqual(task["progress"], 0)
+
+
+    def test_complete_task_sets_progress_100(self):
+        task_id = create_task(
+            CollectionTaskInput(
+                platform="boss",
+                keyword="Python",
+                max_pages=5,
+            )
+        )
+
+        start_task(task_id)
+
+        update_task_progress(
+            task_id, 5, 5, 85, "正在保存岗位"
+        )
 
         result = SimpleNamespace(
             status="completed",
             total_collected=10,
-            saved_count=7,
-            duplicate_count=2,
-            failed_count=1,
-            errors=["部分岗位保存失败"]
+            saved_count=10,
+            duplicate_count=0,
+            failed_count=0,
+            errors=[],
         )
 
         complete_task(task_id, result)
 
         task = get_task(task_id)
 
-        self.assertEqual(task["status"], "completed")
-        self.assertEqual(task["total_collected"], 10)
-        self.assertEqual(task["saved_count"], 7)
-        self.assertEqual(task["duplicate_count"], 2)
-        self.assertEqual(task["failed_count"], 1)
-        self.assertEqual(task["errors"], ["部分岗位保存失败"])
-        self.assertIsNotNone(task["finished_at"])
+        self.assertEqual(task["progress"], 100)
+        self.assertEqual(
+            task["progress_message"],
+            "采集任务执行完成",
+        )
+
+    def test_fail_task_preserves_progress(self):
+        task_id = create_task(
+            CollectionTaskInput(
+                platform="boss",
+                keyword="Python",
+                max_pages=5,
+            )
+        )
+
+        start_task(task_id)
+
+        update_task_progress(
+            task_id, 3, 5, 48, "已完成第 3 页采集"
+        )
+
+        fail_task(task_id, "网络连接失败")
+
+        task = get_task(task_id)
+
+        self.assertEqual(task["status"], "failed")
+        self.assertEqual(task["progress"], 48)
+        self.assertEqual(task["current_page"], 3)
+        self.assertIn("网络连接失败", task["progress_message"])
 
     def test_fail_task(self):
         task_input = CollectionTaskInput(

@@ -65,7 +65,13 @@ class TestCollectionService(unittest.IsolatedAsyncioTestCase):
         CollectorRegistry._collectors.pop("mock_test", None)
         CollectorRegistry._collectors.pop("mock_error", None)
 
-    def make_task(self, platform="mock_test"):
+    def make_task(self, platform="mock_test", max_pages=1):
+        return CollectionTaskInput(
+            platform=platform,
+            keyword="Python",
+            city="上海",
+            max_pages=max_pages,
+        )
         return CollectionTaskInput(
             platform=platform,
             keyword="Python",
@@ -73,8 +79,8 @@ class TestCollectionService(unittest.IsolatedAsyncioTestCase):
             max_pages=1,
         )
 
-    def create_test_task(self, platform="mock_test"):
-        task_input = self.make_task(platform)
+    def create_test_task(self, platform="mock_test", max_pages=1):
+        task_input = self.make_task(platform, max_pages)
         task_id = create_task(task_input)
         return task_id, task_input
 
@@ -105,6 +111,71 @@ class TestCollectionService(unittest.IsolatedAsyncioTestCase):
         task = get_task(task_id)
         self.assertEqual(task["status"], "completed")
         self.assertEqual(task["saved_count"], 1)
+        self.assertEqual(task["current_page"], 1)
+        self.assertEqual(task["total_pages"], 1)
+        self.assertEqual(task["progress"], 100)
+        self.assertEqual(
+            task["progress_message"],
+            "采集任务执行完成",
+        )
+
+
+    @patch(
+        "app.agent.jobhunter.collectors.collection_service.save_jobs"
+    )
+    async def test_multi_page_progress(self, mock_save):
+        task_id, task_input = self.create_test_task(
+            max_pages=3
+        )
+
+        progress_during_save = {}
+
+        def save_with_progress(jobs):
+            task = get_task(task_id)
+
+            progress_during_save["progress"] = task["progress"]
+            progress_during_save["message"] = task["progress_message"]
+
+            return {
+                "saved_count": len(jobs),
+                "duplicate_count": 0,
+                "failed_count": 0,
+                "data": [],
+            }
+
+        mock_save.side_effect = save_with_progress
+
+        result = await CollectionService.execute_task(
+            task_id,
+            task_input,
+        )
+
+        self.assertEqual(
+            result.status,
+            CollectionTaskStatus.COMPLETED,
+        )
+
+        # 验证进入保存阶段时进度为 85%
+        self.assertEqual(
+            progress_during_save["progress"],
+            85,
+        )
+        self.assertEqual(
+            progress_during_save["message"],
+            "采集完成，正在保存岗位数据",
+        )
+
+        # 验证任务最终进度
+        task = get_task(task_id)
+
+        self.assertEqual(task["current_page"], 3)
+        self.assertEqual(task["total_pages"], 3)
+        self.assertEqual(task["progress"], 100)
+        self.assertEqual(
+            task["progress_message"],
+            "采集任务执行完成",
+        )
+
 
     @patch(
         "app.agent.jobhunter.collectors.collection_service.save_jobs"
@@ -129,6 +200,12 @@ class TestCollectionService(unittest.IsolatedAsyncioTestCase):
 
         task = get_task(task_id)
         self.assertEqual(task["status"], "completed")
+        self.assertEqual(task["current_page"], 1)
+        self.assertEqual(task["progress"], 100)
+        self.assertEqual(
+            task["progress_message"],
+            "采集任务执行完成",
+        )
 
     @patch(
         "app.agent.jobhunter.collectors.collection_service.save_jobs"

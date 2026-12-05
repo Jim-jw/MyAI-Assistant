@@ -87,6 +87,75 @@ class TestCollectorBase(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(collector.closed)
 
 
+    async def test_collect_with_progress_callback(self):
+        collector = MockCollector()
+        progress_updates = []
+
+        def progress_callback(current_page, total_pages, total_jobs):
+            progress_updates.append({
+                "current_page": current_page,
+                "total_pages": total_pages,
+                "total_jobs": total_jobs,
+            })
+
+        results = await collector.collect(
+            keyword="Python",
+            city="上海",
+            max_pages=3,
+            progress_callback=progress_callback,
+        )
+
+        self.assertEqual(len(results), 2)
+        self.assertEqual(len(progress_updates), 3)
+
+        self.assertEqual(
+            progress_updates,
+            [
+                {
+                    "current_page": 1,
+                    "total_pages": 3,
+                    "total_jobs": 1,
+                },
+                {
+                    "current_page": 2,
+                    "total_pages": 3,
+                    "total_jobs": 2,
+                },
+                {
+                    "current_page": 3,
+                    "total_pages": 3,
+                    "total_jobs": 2,
+                },
+            ],
+        )
+
+    async def test_collect_with_async_progress_callback(self):
+        collector = MockCollector()
+        progress_updates = []
+
+        async def progress_callback(
+            current_page,
+            total_pages,
+            total_jobs,
+        ):
+            progress_updates.append(
+                (current_page, total_pages, total_jobs)
+            )
+
+        await collector.collect(
+            keyword="Python",
+            max_pages=2,
+            progress_callback=progress_callback,
+        )
+
+        self.assertEqual(
+            progress_updates,
+            [
+                (1, 2, 1),
+                (2, 2, 2),
+            ],
+        )
+
 class TestCollectorRegistry(unittest.TestCase):
 
     def setUp(self):
