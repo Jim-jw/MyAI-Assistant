@@ -3,6 +3,15 @@ import uuid
 
 from pathlib import Path
 
+from app.agent.jobhunter.services.job_file_import_service import (
+    import_job_file,
+    MAX_FILE_SIZE,
+)
+
+from app.agent.jobhunter.services.job_import_service import (
+    import_url_job,
+)
+
 from app.agent.jobhunter.schemas import JobBatchInput
 from app.agent.jobhunter.services.job_service import (
     save_job,
@@ -69,6 +78,51 @@ def create_jobs(payload: JobBatchInput):
 
     return result
 
+@router.post("/jobs/import/url")
+def import_job_from_url(job: JobInput):
+    """通过岗位 URL 导入岗位信息"""
+
+    try:
+        result = import_url_job(job.model_dump())
+
+        return {
+            "success": True,
+            "data": result,
+        }
+
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        )
+
+@router.post("/jobs/import/file")
+async def import_jobs_from_file(
+    file: UploadFile = File(...),
+):
+    """通过 JSON / CSV 文件批量导入岗位"""
+
+    try:
+        content = await file.read(MAX_FILE_SIZE + 1)
+
+        result = import_job_file(
+            filename=file.filename or "",
+            content=content,
+        )
+
+        return {
+            "success": True,
+            "data": result,
+        }
+
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        )
+
+    finally:
+        await file.close()
 
 @router.get("/jobs/statistics")
 def job_statistics():
