@@ -1,35 +1,52 @@
 
 import os
 import sqlite3
+
 from pathlib import Path
 from contextlib import contextmanager
+
+
+# 数据库路径
+BASE_DIR = Path(__file__).resolve().parents[5]
 
 DB_PATH = Path(
     os.getenv(
         "JOBHUNTER_DB_PATH",
-        "data/jobhunter/jobhunter.db"
+        str(BASE_DIR / "data/jobhunter/jobhunter.db")
     )
 )
 
 
 def init_db():
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    """初始化数据库及执行安全迁移"""
+
+    DB_PATH.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
 
     with sqlite3.connect(str(DB_PATH)) as conn:
+
+        conn.execute("PRAGMA foreign_keys = ON")
+
+        # 1. 求职者档案
         conn.execute("""
             CREATE TABLE IF NOT EXISTS candidate_profiles (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
-                skills TEXT NOT NULL,
+                skills TEXT NOT NULL DEFAULT '[]',
                 experience_years REAL DEFAULT 0,
                 education TEXT DEFAULT '',
                 city TEXT DEFAULT '',
                 salary_min INTEGER DEFAULT 0,
                 salary_max INTEGER DEFAULT 0,
+                target_roles TEXT DEFAULT '[]',
+                career_summary TEXT DEFAULT '',
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
 
+        # 2. 岗位信息
         conn.execute("""
             CREATE TABLE IF NOT EXISTS jobs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -40,10 +57,20 @@ def init_db():
                 salary TEXT DEFAULT '',
                 source TEXT DEFAULT 'manual',
                 url TEXT DEFAULT '',
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                platform_job_id TEXT DEFAULT '',
+                city TEXT DEFAULT '',
+                experience TEXT DEFAULT '',
+                education TEXT DEFAULT '',
+                company_size TEXT DEFAULT '',
+                industry TEXT DEFAULT '',
+                job_hash TEXT DEFAULT '',
+                match_score REAL DEFAULT 0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
 
+        # 3. 投递记录
         conn.execute("""
             CREATE TABLE IF NOT EXISTS applications (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -54,7 +81,7 @@ def init_db():
             )
         """)
 
-
+        # 4. 简历分析记录
         conn.execute("""
             CREATE TABLE IF NOT EXISTS resume_analyses (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -66,39 +93,119 @@ def init_db():
             )
         """)
 
-        # 兼容已有 candidate_profiles 数据库
-        columns = {
+        # 5. 岗位搜索历史
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS job_search_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                keywords TEXT DEFAULT '',
+                city TEXT DEFAULT '',
+                source TEXT DEFAULT 'boss',
+                search_status TEXT DEFAULT 'pending',
+                result_count INTEGER DEFAULT 0,
+                error_message TEXT DEFAULT '',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                finished_at TIMESTAMP
+            )
+        """)
+
+        # 6. 兼容旧版 jobs 表
+        existing_columns = {
+            row[1]
+            for row in conn.execute(
+                "PRAGMA table_info(jobs)"
+            ).fetchall()
+        }
+
+        new_columns = {
+            "platform_job_id": "TEXT DEFAULT ''",
+            "city": "TEXT DEFAULT ''",
+            "experience": "TEXT DEFAULT ''",
+            "education": "TEXT DEFAULT ''",
+            "company_size": "TEXT DEFAULT ''",
+            "industry": "TEXT DEFAULT ''",
+            "job_hash": "TEXT DEFAULT ''",
+            "match_score": "REAL DEFAULT 0",
+            "updated_at": "TIMESTAMP DEFAULT CURRENT_TIMESTAMP"
+        }
+
+        for column, definition in new_columns.items():
+
+            if column not in existing_columns:
+                conn.execute(
+                    "ALTER TABLE jobs ADD COLUMN {} {}".format(
+                        column,
+                        definition
+                    )
+                )
+
+        # 7. 兼容旧版 candidate_profiles 表
+        profile_columns = {
             row[1]
             for row in conn.execute(
                 "PRAGMA table_info(candidate_profiles)"
             ).fetchall()
         }
 
-        if "target_roles" not in columns:
-            conn.execute("""
-                ALTER TABLE candidate_profiles
-                ADD COLUMN target_roles TEXT DEFAULT '[]'
-            """)
+        profile_new_columns = {
+            "target_roles": "TEXT DEFAULT '[]'",
+            "career_summary": "TEXT DEFAULT ''"
+        }
 
-        if "career_summary" not in columns:
-            conn.execute("""
-                ALTER TABLE candidate_profiles
-                ADD COLUMN career_summary TEXT DEFAULT ''
-            """)
+        for column, definition in profile_new_columns.items():
+
+            if column not in profile_columns:
+                conn.execute(
+                    "ALTER TABLE candidate_profiles ADD COLUMN {} {}".format(
+                        column,
+                        definition
+                    )
+                )
+
+        # 8. 建立索引
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_jobs_city
+            ON jobs(city)
+        """)
+
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_jobs_match_score
+            ON jobs(match_score)
+        """)
+
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_jobs_hash
+            ON jobs(job_hash)
+        """)
+
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_jobs_platform_id
+            ON jobs(source, platform_job_id)
+        """)
+
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_search_history_created
+            ON job_search_history(created_at)
+        """)
 
         conn.commit()
 
 
 @contextmanager
 def get_db():
+
     conn = sqlite3.connect(str(DB_PATH))
+
     conn.row_factory = sqlite3.Row
+
+    conn.execute("PRAGMA foreign_keys = ON")
 
     try:
         yield conn
         conn.commit()
+
     except Exception:
         conn.rollback()
         raise
+
     finally:
         conn.close()
