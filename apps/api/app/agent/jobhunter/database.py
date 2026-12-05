@@ -54,6 +54,38 @@ def init_db():
             )
         """)
 
+
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS resume_analyses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                filename TEXT NOT NULL,
+                analysis_json TEXT NOT NULL,
+                provider TEXT DEFAULT '',
+                model TEXT DEFAULT '',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        # 兼容已有 candidate_profiles 数据库
+        columns = {
+            row[1]
+            for row in conn.execute(
+                "PRAGMA table_info(candidate_profiles)"
+            ).fetchall()
+        }
+
+        if "target_roles" not in columns:
+            conn.execute("""
+                ALTER TABLE candidate_profiles
+                ADD COLUMN target_roles TEXT DEFAULT '[]'
+            """)
+
+        if "career_summary" not in columns:
+            conn.execute("""
+                ALTER TABLE candidate_profiles
+                ADD COLUMN career_summary TEXT DEFAULT ''
+            """)
+
         conn.commit()
 
 
