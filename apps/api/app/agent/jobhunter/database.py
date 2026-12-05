@@ -108,7 +108,29 @@ def init_db():
             )
         """)
 
-        # 6. 兼容旧版 jobs 表
+
+        # 6. 岗位采集任务
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS collection_tasks (
+                task_id TEXT PRIMARY KEY,
+                platform TEXT NOT NULL,
+                keyword TEXT NOT NULL,
+                city TEXT DEFAULT '',
+                max_pages INTEGER DEFAULT 1,
+                status TEXT NOT NULL DEFAULT 'pending',
+                total_collected INTEGER DEFAULT 0,
+                saved_count INTEGER DEFAULT 0,
+                duplicate_count INTEGER DEFAULT 0,
+                failed_count INTEGER DEFAULT 0,
+                errors_json TEXT DEFAULT '[]',
+                started_at TIMESTAMP,
+                finished_at TIMESTAMP,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        # 7. 兼容旧版 jobs 表
         existing_columns = {
             row[1]
             for row in conn.execute(
@@ -138,7 +160,7 @@ def init_db():
                     )
                 )
 
-        # 7. 兼容旧版 candidate_profiles 表
+        # 8. 兼容旧版 candidate_profiles 表
         profile_columns = {
             row[1]
             for row in conn.execute(
@@ -161,7 +183,7 @@ def init_db():
                     )
                 )
 
-        # 8. 建立索引
+        # 9. 建立索引
         conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_jobs_city
             ON jobs(city)
@@ -185,6 +207,21 @@ def init_db():
         conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_search_history_created
             ON job_search_history(created_at)
+        """)
+
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_collection_tasks_created
+            ON collection_tasks(created_at)
+        """)
+
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_collection_tasks_status
+            ON collection_tasks(status)
+        """)
+
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_collection_tasks_platform
+            ON collection_tasks(platform)
         """)
 
         conn.commit()

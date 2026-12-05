@@ -2,8 +2,10 @@
 from typing import Any, Dict
 from urllib.parse import urlsplit
 
-from app.agent.jobhunter.services.job_service import save_job
-
+from app.agent.jobhunter.services.job_service import (
+    save_job,
+    normalize_job,
+)
 
 def validate_job_url(url: str) -> str:
     """验证岗位链接，仅接受 HTTP/HTTPS URL。"""
@@ -51,5 +53,9 @@ def import_url_job(raw_job: Dict[str, Any]) -> Dict[str, Any]:
     if not job.get("source"):
         job["source"] = "url"
 
-    # 复用现有岗位标准化、去重和数据库保存逻辑
+    # 提前执行岗位标准化和必要字段校验
+    # 避免无效数据进入数据库保存流程
+    normalize_job(job)
+
+    # 保存岗位
     return save_job(job)

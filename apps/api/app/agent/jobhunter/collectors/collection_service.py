@@ -1,7 +1,5 @@
 
 import logging
-import uuid
-from typing import Dict, Any
 
 from app.agent.jobhunter.collectors.registry import CollectorRegistry
 from app.agent.jobhunter.collectors.schemas import (
@@ -10,6 +8,11 @@ from app.agent.jobhunter.collectors.schemas import (
     CollectionTaskStatus,
 )
 from app.agent.jobhunter.services.job_service import save_jobs
+from app.agent.jobhunter.services.collection_task_service import (
+    create_task,
+    start_task,
+    complete_task,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +24,9 @@ class CollectionService:
     async def run_task(
         task_input: CollectionTaskInput,
     ) -> CollectionTaskResult:
-        task_id = str(uuid.uuid4())
+
+        # 1. 创建持久化任务，获得统一 task_id
+        task_id = create_task(task_input)
 
         result = CollectionTaskResult(
             task_id=task_id,
@@ -32,10 +37,13 @@ class CollectionService:
         )
 
         try:
-            # 1. 创建对应平台的采集器
+            # 2. 更新任务状态为 running
+            start_task(task_id)
+
+            # 3. 创建对应平台的采集器
             collector = CollectorRegistry.create(task_input.platform)
 
-            # 2. 执行岗位采集
+            # 4. 执行岗位采集
             raw_jobs = await collector.collect(
                 keyword=task_input.keyword,
                 city=task_input.city,
@@ -44,11 +52,11 @@ class CollectionService:
 
             result.total_collected = len(raw_jobs)
 
-            # 3. 补充平台来源
+            # 5. 补充平台来源
             for job in raw_jobs:
                 job.setdefault("source", task_input.platform)
 
-            # 4. 保存岗位
+            # 6. 保存岗位
             if raw_jobs:
                 save_result = save_jobs(raw_jobs)
 
@@ -65,7 +73,7 @@ class CollectionService:
                         if message:
                             result.errors.append(str(message))
 
-            # 5. 确定任务状态
+            # 7. 确定任务状态
             if result.failed_count == 0:
                 result.status = CollectionTaskStatus.COMPLETED
             elif result.saved_count > 0 or result.duplicate_count > 0:
@@ -80,5 +88,8 @@ class CollectionService:
             )
             result.status = CollectionTaskStatus.FAILED
             result.errors.append(str(exc))
+
+        # 8. 将最终执行结果持久化
+        complete_task(task_id, result)
 
         return result

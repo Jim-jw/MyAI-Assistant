@@ -30,6 +30,11 @@ from app.agent.jobhunter.services.job_service import (
     get_job_statistics,
 )
 
+from app.agent.jobhunter.services.collection_task_service import (
+    get_task,
+    list_tasks,
+)
+
 from fastapi import (
     UploadFile,
     File,
@@ -524,4 +529,44 @@ def list_collection_platforms():
     return {
         "success": True,
         "data": CollectorRegistry.list_platforms(),
+    }
+
+
+@router.get("/collect/tasks")
+def query_collection_tasks(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    status: str = Query(default=""),
+    platform: str = Query(default=""),
+):
+    """分页查询采集任务历史"""
+
+    result = list_tasks(
+        page=page,
+        page_size=page_size,
+        status=status,
+        platform=platform,
+    )
+
+    return {
+        "success": True,
+        **result,
+    }
+
+
+@router.get("/collect/tasks/{task_id}")
+def query_collection_task_detail(task_id: str):
+    """查询采集任务详情"""
+
+    task = get_task(task_id)
+
+    if not task:
+        raise HTTPException(
+            status_code=404,
+            detail="采集任务不存在",
+        )
+
+    return {
+        "success": True,
+        "data": task,
     }
