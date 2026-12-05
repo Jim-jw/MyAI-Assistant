@@ -2,6 +2,7 @@
 import unittest
 from unittest.mock import patch
 
+from app.agent.jobhunter.database import init_db, get_db
 from app.agent.jobhunter.collectors.base import BaseCollector
 from app.agent.jobhunter.collectors.registry import CollectorRegistry
 from app.agent.jobhunter.collectors.schemas import (
@@ -11,6 +12,10 @@ from app.agent.jobhunter.collectors.schemas import (
 from app.agent.jobhunter.collectors.collection_service import (
     CollectionService,
 )
+from app.agent.jobhunter.services.collection_task_service import (
+    create_task,
+    get_task,
+)
 
 
 class MockCollector(BaseCollector):
@@ -19,13 +24,7 @@ class MockCollector(BaseCollector):
     async def initialize(self):
         pass
 
-    async def search(
-        self,
-        keyword,
-        city="",
-        page=1,
-        **kwargs
-    ):
+    async def search(self, keyword, city="", page=1, **kwargs):
         return [
             {
                 "title": "Python开发工程师",
@@ -44,13 +43,7 @@ class ErrorCollector(BaseCollector):
     async def initialize(self):
         pass
 
-    async def search(
-        self,
-        keyword,
-        city="",
-        page=1,
-        **kwargs
-    ):
+    async def search(self, keyword, city="", page=1, **kwargs):
         raise RuntimeError("模拟采集异常")
 
     async def close(self):
@@ -60,6 +53,11 @@ class ErrorCollector(BaseCollector):
 class TestCollectionService(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
+        init_db()
+
+        with get_db() as conn:
+            conn.execute("DELETE FROM collection_tasks")
+
         CollectorRegistry._collectors["mock_test"] = MockCollector
         CollectorRegistry._collectors["mock_error"] = ErrorCollector
 
@@ -75,6 +73,11 @@ class TestCollectionService(unittest.IsolatedAsyncioTestCase):
             max_pages=1,
         )
 
+    def create_test_task(self, platform="mock_test"):
+        task_input = self.make_task(platform)
+        task_id = create_task(task_input)
+        return task_id, task_input
+
     @patch(
         "app.agent.jobhunter.collectors.collection_service.save_jobs"
     )
@@ -86,34 +89,46 @@ class TestCollectionService(unittest.IsolatedAsyncioTestCase):
             "data": [],
         }
 
-        result = await CollectionService.run_task(self.make_task())
+        task_id, task_input = self.create_test_task()
 
+        result = await CollectionService.execute_task(
+            task_id,
+            task_input,
+        )
+
+        self.assertEqual(result.task_id, task_id)
         self.assertEqual(result.status, CollectionTaskStatus.COMPLETED)
         self.assertEqual(result.total_collected, 1)
         self.assertEqual(result.saved_count, 1)
         mock_save.assert_called_once()
+
+        task = get_task(task_id)
+        self.assertEqual(task["status"], "completed")
+        self.assertEqual(task["saved_count"], 1)
 
     @patch(
         "app.agent.jobhunter.collectors.collection_service.save_jobs"
     )
     async def test_empty_collection(self, mock_save):
         class EmptyCollector(MockCollector):
-            async def search(
-                self,
-                keyword,
-                city="",
-                page=1,
-                **kwargs
-            ):
+            async def search(self, keyword, city="", page=1, **kwargs):
                 return []
 
         CollectorRegistry._collectors["mock_test"] = EmptyCollector
 
-        result = await CollectionService.run_task(self.make_task())
+        task_id, task_input = self.create_test_task()
+
+        result = await CollectionService.execute_task(
+            task_id,
+            task_input,
+        )
 
         self.assertEqual(result.status, CollectionTaskStatus.COMPLETED)
         self.assertEqual(result.total_collected, 0)
         mock_save.assert_not_called()
+
+        task = get_task(task_id)
+        self.assertEqual(task["status"], "completed")
 
     @patch(
         "app.agent.jobhunter.collectors.collection_service.save_jobs"
@@ -126,7 +141,12 @@ class TestCollectionService(unittest.IsolatedAsyncioTestCase):
             "data": [],
         }
 
-        result = await CollectionService.run_task(self.make_task())
+        task_id, task_input = self.create_test_task()
+
+        result = await CollectionService.execute_task(
+            task_id,
+            task_input,
+        )
 
         self.assertEqual(result.status, CollectionTaskStatus.COMPLETED)
         self.assertEqual(result.duplicate_count, 1)
@@ -147,30 +167,50 @@ class TestCollectionService(unittest.IsolatedAsyncioTestCase):
             ],
         }
 
-        result = await CollectionService.run_task(self.make_task())
+        task_id, task_input = self.create_test_task()
+
+        result = await CollectionService.execute_task(
+            task_id,
+            task_input,
+        )
 
         self.assertEqual(result.status, CollectionTaskStatus.PARTIAL)
         self.assertEqual(result.saved_count, 1)
         self.assertEqual(result.failed_count, 1)
         self.assertIn("岗位标题不能为空", result.errors)
 
+        task = get_task(task_id)
+        self.assertEqual(task["status"], "partial")
+
     async def test_collector_exception(self):
-        result = await CollectionService.run_task(
-            self.make_task("mock_error")
+        task_id, task_input = self.create_test_task("mock_error")
+
+        result = await CollectionService.execute_task(
+            task_id,
+            task_input,
         )
 
         self.assertEqual(result.status, CollectionTaskStatus.FAILED)
         self.assertTrue(result.errors)
         self.assertIn("模拟采集异常", result.errors[0])
 
+        task = get_task(task_id)
+        self.assertEqual(task["status"], "failed")
+
     async def test_unknown_platform(self):
-        result = await CollectionService.run_task(
-            self.make_task("unknown_platform")
+        task_id, task_input = self.create_test_task("unknown_platform")
+
+        result = await CollectionService.execute_task(
+            task_id,
+            task_input,
         )
 
         self.assertEqual(result.status, CollectionTaskStatus.FAILED)
         self.assertTrue(result.errors)
         self.assertIn("未找到采集器", result.errors[0])
+
+        task = get_task(task_id)
+        self.assertEqual(task["status"], "failed")
 
 
 if __name__ == "__main__":

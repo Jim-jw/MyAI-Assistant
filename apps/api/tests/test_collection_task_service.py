@@ -12,7 +12,8 @@ from app.agent.jobhunter.services.collection_task_service import (
     complete_task,
     fail_task,
     get_task,
-    list_tasks
+    list_tasks,
+    fail_interrupted_tasks,
 )
 
 
@@ -157,6 +158,75 @@ class TestCollectionTaskService(unittest.TestCase):
         self.assertEqual(result["total"], 1)
         self.assertEqual(result["data"][0]["platform"], "boss")
 
+    def test_fail_interrupted_tasks(self):
+        pending_id = create_task(
+            CollectionTaskInput(
+                platform="boss",
+                keyword="Python",
+            )
+        )
+
+        running_id = create_task(
+            CollectionTaskInput(
+                platform="boss",
+                keyword="Java",
+            )
+        )
+        start_task(running_id)
+
+        completed_id = create_task(
+            CollectionTaskInput(
+                platform="boss",
+                keyword="Go",
+            )
+        )
+        start_task(completed_id)
+
+        result = SimpleNamespace(
+            status="completed",
+            total_collected=1,
+            saved_count=1,
+            duplicate_count=0,
+            failed_count=0,
+            errors=[],
+        )
+        complete_task(completed_id, result)
+
+        affected = fail_interrupted_tasks()
+
+        self.assertEqual(affected, 2)
+
+        pending_task = get_task(pending_id)
+        running_task = get_task(running_id)
+        completed_task = get_task(completed_id)
+
+        self.assertEqual(pending_task["status"], "failed")
+        self.assertEqual(running_task["status"], "failed")
+        self.assertEqual(completed_task["status"], "completed")
+
+        self.assertIn(
+            "服务重启",
+            pending_task["errors"][0],
+        )
+        self.assertIsNotNone(pending_task["finished_at"])
+        self.assertIsNotNone(running_task["finished_at"])
+
+    def test_fail_interrupted_tasks_idempotent(self):
+        task_id = create_task(
+            CollectionTaskInput(
+                platform="boss",
+                keyword="Python",
+            )
+        )
+
+        first_count = fail_interrupted_tasks()
+        second_count = fail_interrupted_tasks()
+
+        self.assertEqual(first_count, 1)
+        self.assertEqual(second_count, 0)
+
+        task = get_task(task_id)
+        self.assertEqual(task["status"], "failed")
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,6 @@
 
 import logging
+import asyncio
 
 from app.agent.jobhunter.collectors.registry import CollectorRegistry
 from app.agent.jobhunter.collectors.schemas import (
@@ -9,24 +10,23 @@ from app.agent.jobhunter.collectors.schemas import (
 )
 from app.agent.jobhunter.services.job_service import save_jobs
 from app.agent.jobhunter.services.collection_task_service import (
-    create_task,
     start_task,
     complete_task,
+    fail_task,
 )
 
 logger = logging.getLogger(__name__)
 
 
 class CollectionService:
-    """岗位采集任务服务。"""
+    """岗位采集任务执行服务。"""
 
     @staticmethod
-    async def run_task(
+    async def execute_task(
+        task_id: str,
         task_input: CollectionTaskInput,
     ) -> CollectionTaskResult:
-
-        # 1. 创建持久化任务，获得统一 task_id
-        task_id = create_task(task_input)
+        """执行已经创建并持久化的采集任务。"""
 
         result = CollectionTaskResult(
             task_id=task_id,
@@ -37,13 +37,15 @@ class CollectionService:
         )
 
         try:
-            # 2. 更新任务状态为 running
+            # 1. 更新任务状态
             start_task(task_id)
 
-            # 3. 创建对应平台的采集器
-            collector = CollectorRegistry.create(task_input.platform)
+            # 2. 创建采集器
+            collector = CollectorRegistry.create(
+                task_input.platform
+            )
 
-            # 4. 执行岗位采集
+            # 3. 执行采集
             raw_jobs = await collector.collect(
                 keyword=task_input.keyword,
                 city=task_input.city,
@@ -52,44 +54,65 @@ class CollectionService:
 
             result.total_collected = len(raw_jobs)
 
-            # 5. 补充平台来源
+            # 4. 补充平台来源
             for job in raw_jobs:
-                job.setdefault("source", task_input.platform)
+                job.setdefault(
+                    "source",
+                    task_input.platform,
+                )
 
-            # 6. 保存岗位
+            # 5. 保存岗位
             if raw_jobs:
                 save_result = save_jobs(raw_jobs)
 
-                result.saved_count = save_result.get("saved_count", 0)
+                result.saved_count = save_result.get(
+                    "saved_count", 0
+                )
                 result.duplicate_count = save_result.get(
                     "duplicate_count", 0
                 )
-                result.failed_count = save_result.get("failed_count", 0)
+                result.failed_count = save_result.get(
+                    "failed_count", 0
+                )
 
-                # 收集单条岗位保存失败原因
                 for item in save_result.get("data", []):
                     if item.get("status") == "failed":
                         message = item.get("message")
                         if message:
                             result.errors.append(str(message))
 
-            # 7. 确定任务状态
+            # 6. 确定最终状态
             if result.failed_count == 0:
                 result.status = CollectionTaskStatus.COMPLETED
-            elif result.saved_count > 0 or result.duplicate_count > 0:
+            elif (
+                result.saved_count > 0
+                or result.duplicate_count > 0
+            ):
                 result.status = CollectionTaskStatus.PARTIAL
             else:
                 result.status = CollectionTaskStatus.FAILED
+
+            # 7. 保存执行结果
+            complete_task(task_id, result)
+
+        except asyncio.CancelledError:
+            logger.warning(
+                "岗位采集任务被取消，task_id=%s",
+                task_id,
+            )
+
+            fail_task(task_id, "采集任务被取消")
+            raise
 
         except Exception as exc:
             logger.exception(
                 "岗位采集任务执行失败，task_id=%s",
                 task_id,
             )
+
             result.status = CollectionTaskStatus.FAILED
             result.errors.append(str(exc))
 
-        # 8. 将最终执行结果持久化
-        complete_task(task_id, result)
+            fail_task(task_id, exc)
 
         return result

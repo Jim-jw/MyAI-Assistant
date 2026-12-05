@@ -31,9 +31,13 @@ from app.agent.jobhunter.services.job_service import (
 )
 
 from app.agent.jobhunter.services.collection_task_service import (
+    create_task,
+    fail_task,
     get_task,
     list_tasks,
 )
+
+from app.agent.jobhunter.task_manager import task_manager
 
 from fastapi import (
     UploadFile,
@@ -512,14 +516,41 @@ def get_resume_analysis(analysis_id: int):
     }
 
 
+
 @router.post("/collect")
 async def collect_jobs(payload: CollectionTaskInput):
-    """执行岗位采集任务"""
-    result = await CollectionService.run_task(payload)
+    """创建岗位采集任务并提交后台执行。"""
 
+    # 1. 创建持久化任务，获得唯一 task_id
+    task_id = create_task(payload)
+
+    try:
+        # 2. 提交后台执行
+        task_manager.submit(
+            CollectionService.execute_task,
+            task_id,
+            payload,
+        )
+    except Exception as exc:
+        # 3. 提交失败时，避免任务永久停留在 pending
+        fail_task(task_id, exc)
+        raise HTTPException(
+            status_code=503,
+            detail=f"采集任务提交失败：{str(exc)}",
+        )
+
+    # 4. 立即返回，不等待采集完成
     return {
-        "success": result.status.value != "failed",
-        "data": result.model_dump(mode="json"),
+        "success": True,
+        "message": "采集任务已提交",
+        "data": {
+            "task_id": task_id,
+            "platform": payload.platform,
+            "keyword": payload.keyword,
+            "city": payload.city,
+            "max_pages": payload.max_pages,
+            "status": "pending",
+        },
     }
 
 

@@ -170,3 +170,24 @@ def list_tasks(page=1, page_size=20, status=None, platform=None):
         "page_size": page_size,
         "data": data
     }
+
+
+def fail_interrupted_tasks():
+    """服务重启时，将上次遗留的未完成任务标记为失败。"""
+    error_message = "服务重启，任务未能继续执行"
+
+    with get_db() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE collection_tasks
+            SET
+                status = 'failed',
+                errors_json = ?,
+                finished_at = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE status IN ('pending', 'running')
+            """,
+            (json.dumps([error_message], ensure_ascii=False),),
+        )
+
+        return cursor.rowcount

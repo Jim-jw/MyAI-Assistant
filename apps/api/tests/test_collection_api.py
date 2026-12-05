@@ -1,6 +1,6 @@
 
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, ANY
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -16,28 +16,13 @@ client = TestClient(app)
 class TestCollectionAPI(unittest.TestCase):
 
     @patch(
-        "app.agent.jobhunter.router.CollectionService.run_task"
+        "app.agent.jobhunter.router.task_manager.submit"
     )
-    def test_collect_success(self, mock_run):
-        from app.agent.jobhunter.collectors.schemas import (
-            CollectionTaskResult,
-            CollectionTaskStatus,
-        )
-
-        async def mock_result(task_input):
-            return CollectionTaskResult(
-                task_id="test-task-001",
-                platform="mock",
-                keyword="Python",
-                city="上海",
-                status=CollectionTaskStatus.COMPLETED,
-                total_collected=5,
-                saved_count=4,
-                duplicate_count=1,
-                failed_count=0,
-            )
-
-        mock_run.side_effect = mock_result
+    @patch(
+        "app.agent.jobhunter.router.create_task",
+        return_value="test-task-001",
+    )
+    def test_collect_success(self, mock_create, mock_submit):
 
         response = client.post(
             "/api/jobhunter/collect",
@@ -50,43 +35,60 @@ class TestCollectionAPI(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 200)
-        data = response.json()["data"]
-        self.assertEqual(data["status"], "completed")
-        self.assertEqual(data["total_collected"], 5)
-        self.assertEqual(data["saved_count"], 4)
 
-    @patch(
-        "app.agent.jobhunter.router.CollectionService.run_task"
-    )
-    def test_collect_failed(self, mock_run):
-        from app.agent.jobhunter.collectors.schemas import (
-            CollectionTaskResult,
-            CollectionTaskStatus,
+        body = response.json()
+        self.assertTrue(body["success"])
+
+        data = body["data"]
+
+        self.assertEqual(data["task_id"], "test-task-001")
+        self.assertEqual(data["platform"], "mock")
+        self.assertEqual(data["keyword"], "Python")
+        self.assertEqual(data["city"], "上海")
+        self.assertEqual(data["max_pages"], 2)
+        self.assertEqual(data["status"], "pending")
+
+        mock_create.assert_called_once()
+        mock_submit.assert_called_once_with(
+            ANY,
+            "test-task-001",
+            ANY,
         )
 
-        async def mock_result(task_input):
-            return CollectionTaskResult(
-                task_id="test-task-002",
-                platform="unknown",
-                keyword="Python",
-                status=CollectionTaskStatus.FAILED,
-                errors=["未找到采集器: unknown"],
-            )
-
-        mock_run.side_effect = mock_result
+    @patch(
+        "app.agent.jobhunter.router.fail_task"
+    )
+    @patch(
+        "app.agent.jobhunter.router.task_manager.submit",
+        side_effect=RuntimeError("TaskManager 未启动"),
+    )
+    @patch(
+        "app.agent.jobhunter.router.create_task",
+        return_value="test-task-002",
+    )
+    def test_collect_submit_failed(
+        self,
+        mock_create,
+        mock_submit,
+        mock_fail,
+    ):
 
         response = client.post(
             "/api/jobhunter/collect",
             json={
-                "platform": "unknown",
+                "platform": "mock",
                 "keyword": "Python",
             },
         )
 
-        self.assertEqual(response.status_code, 200)
-        data = response.json()["data"]
-        self.assertEqual(data["status"], "failed")
-        self.assertTrue(data["errors"])
+        self.assertEqual(response.status_code, 503)
+
+        mock_create.assert_called_once()
+        mock_submit.assert_called_once()
+        mock_fail.assert_called_once_with(
+            "test-task-002",
+            ANY,
+        )
 
     def test_collect_invalid_input(self):
         response = client.post(
