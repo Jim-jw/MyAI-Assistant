@@ -14,15 +14,63 @@ EDUCATION_LEVELS = {
     "博士": 5,
 }
 
+SKILL_ALIASES = {
+    "python": [
+        "python",
+        "python开发",
+        "python编程",
+    ],
+    "mysql": [
+        "mysql",
+        "mysql数据库",
+        "mysql开发",
+    ],
+    "javascript": [
+        "javascript",
+        "javascript开发",
+        "js",
+    ],
+    "vue": [
+        "vue",
+        "vue.js",
+        "vue前端",
+    ],
+    "react": [
+        "react",
+        "react.js",
+        "react前端",
+    ],
+    "fastapi": [
+        "fastapi",
+        "fast api",
+    ],
+}
+
+
+
 
 def normalize_skills(skills: List[str]) -> Set[str]:
-    """统一技能名称"""
+    """统一技能名称，支持技能别名"""
 
-    return {
-        skill.strip().lower()
-        for skill in skills
-        if isinstance(skill, str) and skill.strip()
-    }
+    alias_map = {}
+
+    for standard_name, aliases in SKILL_ALIASES.items():
+        for alias in aliases:
+            alias_map[alias.strip().lower()] = standard_name
+
+    normalized = set()
+
+    for skill in skills:
+        if not isinstance(skill, str) or not skill.strip():
+            continue
+
+        name = skill.strip().lower()
+
+        normalized.add(
+            alias_map.get(name, name)
+        )
+
+    return normalized
 
 
 def normalize_education(value: str) -> Optional[int]:
@@ -36,9 +84,21 @@ def normalize_education(value: str) -> Optional[int]:
     if "不限" in text:
         return 0
 
-    for name, level in EDUCATION_LEVELS.items():
-        if name in text:
-            return level
+    # 优先匹配更高学历，避免博士研究生被识别为硕士
+    if "博士" in text:
+        return 5
+
+    if "硕士" in text or "研究生" in text:
+        return 4
+
+    if "本科" in text:
+        return 3
+
+    if "大专" in text:
+        return 2
+
+    if "高中" in text or "中专" in text:
+        return 1
 
     return None
 
@@ -73,32 +133,86 @@ def parse_experience(value: str) -> Optional[float]:
     return None
 
 
+
 def parse_salary(value: str):
-    """解析月薪，统一为 K"""
+    """解析月薪，统一转换为 K（千元）"""
 
     if not value:
         return None
 
     text = value.strip().lower().replace(",", "")
 
-    matches = re.findall(
-        r"(\d+(?:\.\d+)?)\s*k?",
+    if any(word in text for word in ["面议", "薪资不限"]):
+        return None
+
+    pattern = (
+        r"(\d+(?:\.\d+)?)\s*(万元|万|千元|千|k|元)?"
+        r"\s*[-~至到]\s*"
+        r"(\d+(?:\.\d+)?)\s*(万元|万|千元|千|k|元)?"
+    )
+
+    match = re.search(pattern, text)
+
+    def to_k(number, unit):
+        amount = float(number)
+
+        if unit in ("万", "万元"):
+            return amount * 10
+
+        if unit in ("元", "千元"):
+            return amount / 1000 if unit == "元" else amount
+
+        if unit == "千":
+            return amount
+
+        if unit == "k":
+            return amount
+
+        # 没有单位时，按数值大小判断
+        if amount >= 1000:
+            return amount / 1000
+
+        return amount
+    
+    # 处理开放区间，例如 20K以上、10K起
+    open_match = re.fullmatch(
+        r"(\d+(?:\.\d+)?)\s*(万元|万|千元|千|k|元)?\s*(以上|及以上|起|\+)",
         text
     )
 
-    if not matches:
+    if open_match:
+        number, unit, _ = open_match.groups()
+
+        min_salary = to_k(number, unit)
+
+        return min_salary, float("inf")
+
+    if match:
+        number1, unit1, number2, unit2 = match.groups()
+
+        # 如果只有区间末尾有单位，两端共用该单位
+        if not unit1:
+            unit1 = unit2
+
+        if not unit2:
+            unit2 = unit1
+
+        min_salary = to_k(number1, unit1)
+        max_salary = to_k(number2, unit2)
+
+        return min(min_salary, max_salary), max(min_salary, max_salary)
+
+    # 处理单个薪资，例如 20K、15000元、2万
+    single_pattern = r"(\d+(?:\.\d+)?)\s*(万元|万|千元|千|k|元)?"
+    match = re.fullmatch(single_pattern, text)
+
+    if not match:
         return None
 
-    numbers = [float(item) for item in matches[:2]]
+    number, unit = match.groups()
+    salary = to_k(number, unit)
 
-    # 例如 15000-25000 元
-    if "k" not in text and max(numbers) >= 1000:
-        numbers = [number / 1000 for number in numbers]
-
-    if len(numbers) == 1:
-        return numbers[0], numbers[0]
-
-    return min(numbers), max(numbers)
+    return salary, salary
 
 
 def calculate_experience_score(
@@ -186,6 +300,7 @@ def calculate_salary_score(
     return 0
 
 
+
 def calculate_match(
     profile: Dict[str, Any],
     job: Dict[str, Any]
@@ -249,39 +364,154 @@ def calculate_match(
     if salary_score is not None:
         scores.append((salary_score, 10))
 
-    total_weight = sum(weight for _, weight in scores)
+    # 计算有效维度权重
+    available_weight = sum(
+        weight for _, weight in scores
+    )
 
-    total_score = (
-        sum(score for score, _ in scores) / total_weight * 100
-        if total_weight
+    # 已知条件下的匹配分数
+    match_score = (
+        sum(score for score, _ in scores)
+        / available_weight * 100
+        if available_weight
         else 0
     )
 
-    if total_score >= 80:
+    # 信息完整度：有效权重占总权重的比例
+    information_completeness = (
+        available_weight / 100 * 100
+    )
+
+    # 计算可信度调整后的推荐分数
+    recommendation_score = (
+        match_score * information_completeness / 100
+    )
+
+    if recommendation_score >= 80:
         recommendation = "强烈推荐"
-    elif total_score >= 60:
+    elif recommendation_score >= 60:
         recommendation = "建议考虑"
-    elif total_score >= 40:
+    elif recommendation_score >= 40:
         recommendation = "可以尝试"
     else:
         recommendation = "暂不推荐"
 
+
+    # ==============================
+    # 匹配结果解释
+    # ==============================
+
+    advantages = []
+    condition_gaps = []
+    match_reasons = []
+
+    # 1. 技能优势与技能差距
+    if matched_skills:
+        advantages.append(
+            f"已掌握 {len(matched_skills)} 项岗位要求技能："
+            + "、".join(sorted(matched_skills))
+        )
+
+    if required and not missing_skills:
+        advantages.append("已掌握岗位要求的全部技能")
+        match_reasons.append("岗位要求的技能全部匹配")
+    elif missing_skills:
+        match_reasons.append(
+            f"尚有 {len(missing_skills)} 项岗位技能未掌握"
+        )
+
+    # 2. 工作经验解释
+    if experience_score is not None:
+        if experience_score >= 20:
+            advantages.append("工作经验符合岗位要求")
+            match_reasons.append("工作经验满足岗位要求")
+        else:
+            condition_gaps.append("工作经验可能不足")
+            match_reasons.append("工作经验与岗位要求存在差距")
+
+    # 3. 学历解释
+    if education_score is not None:
+        if education_score >= 10:
+            advantages.append("学历符合岗位要求")
+            match_reasons.append("学历满足岗位要求")
+        else:
+            condition_gaps.append("学历可能不符合岗位要求")
+            match_reasons.append("学历与岗位要求存在差距")
+
+    # 4. 城市解释
+    if city_score is not None:
+        if city_score >= 10:
+            advantages.append("工作城市符合求职意向")
+            match_reasons.append("工作城市符合求职者意向")
+        else:
+            condition_gaps.append("工作城市与求职意向不一致")
+            match_reasons.append("工作城市存在差异")
+
+    # 5. 薪资解释
+    if salary_score is not None:
+        if salary_score >= 10:
+            advantages.append("岗位薪资符合期望")
+            match_reasons.append("岗位薪资符合求职者期望")
+        else:
+            condition_gaps.append("岗位薪资可能不符合期望")
+            match_reasons.append("岗位薪资与期望存在差距")
+
+    # 6. 投递建议
+    if recommendation == "强烈推荐":
+        application_advice = (
+            "岗位整体匹配度较高，建议优先投递。"
+            "可在简历中重点突出已匹配的技能和工作经验。"
+        )
+    elif recommendation == "建议考虑":
+        application_advice = (
+            "岗位整体匹配度较好，建议结合具体岗位职责考虑投递。"
+            "投递前可针对技能差距优化简历。"
+        )
+    elif recommendation == "可以尝试":
+        application_advice = (
+            "岗位存在一定匹配机会，但仍有部分条件需要确认。"
+            "建议评估技能差距和实际岗位要求后再决定是否投递。"
+        )
+    else:
+        application_advice = (
+            "当前岗位匹配度较低，建议优先寻找匹配度更高的岗位。"
+            "如果对该岗位感兴趣，可以先补充相关技能或确认岗位要求。"
+        )
+
+    if not match_reasons:
+        match_reasons.append("当前求职者档案或岗位信息不足，暂时无法充分判断匹配情况")
+
+
     return {
         "company": job.get("company", ""),
         "title": job.get("title", ""),
-        "match_score": round(total_score, 2),
+        "match_score": round(recommendation_score, 2),
+        "raw_match_score": round(match_score, 2),
+        "information_completeness": round(
+            information_completeness, 2
+        ),
+        "recommendation": recommendation,
         "matched_skills": sorted(matched_skills),
         "missing_skills": sorted(missing_skills),
-        "recommendation": recommendation,
+
+        # 新增匹配解释
+        "advantages": advantages,
+        "skill_gaps": sorted(missing_skills),
+        "condition_gaps": condition_gaps,
+        "match_reasons": match_reasons,
+        "application_advice": application_advice,
         "score_details": {
             "skill": round(
-                next((score for score, weight in scores if weight == 50), 0),
+                next(
+                    (score for score, weight in scores if weight == 50),
+                    0
+                ),
                 2
             ),
             "experience": experience_score,
             "education": education_score,
             "city": city_score,
             "salary": salary_score,
-            "available_weight": total_weight
+            "available_weight": available_weight
         }
     }
