@@ -331,6 +331,146 @@ def match_job(job: JobInput):
     }
 
 
+@router.post("/match/batch")
+def match_jobs_batch(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=200),
+    city: str = Query(default=""),
+    source: str = Query(default=""),
+    keyword: str = Query(default=""),
+    recommendation: str = Query(default=""),
+):
+    """批量匹配已保存岗位，并按匹配分数排序"""
+
+    # 1. 查询求职者档案
+    with get_db() as conn:
+        row = conn.execute("""
+            SELECT *
+            FROM candidate_profiles
+            ORDER BY id DESC
+            LIMIT 1
+        """).fetchone()
+
+    if not row:
+        raise HTTPException(
+            status_code=400,
+            detail="请先创建求职档案"
+        )
+
+    profile = dict(row)
+
+    try:
+        profile["skills"] = json.loads(
+            profile.get("skills") or "[]"
+        )
+    except (ValueError, TypeError):
+        profile["skills"] = []
+
+    # 2. 校验推荐等级
+    allowed_recommendations = {
+        "强烈推荐",
+        "建议考虑",
+        "可以尝试",
+        "暂不推荐",
+    }
+
+    if recommendation and recommendation not in allowed_recommendations:
+        raise HTTPException(
+            status_code=422,
+            detail="无效的推荐等级"
+        )
+
+    # 3. 查询全部符合条件的岗位
+    # 每次最多查询 200 条，循环读取，保证全局排序正确
+    jobs = []
+    query_page = 1
+    query_page_size = 200
+
+    while True:
+        result = list_jobs(
+            page=query_page,
+            page_size=query_page_size,
+            city=city,
+            source=source,
+            keyword=keyword,
+        )
+
+        jobs.extend(result["data"])
+
+        if len(jobs) >= result["total"]:
+            break
+
+        query_page += 1
+
+    # 4. 批量计算匹配结果
+    matched_jobs = []
+
+    for job in jobs:
+        match_result = calculate_match(profile, job)
+
+        # 保留岗位 ID，方便后续收藏和投递管理
+        match_result["job_id"] = job.get("id")
+
+        matched_jobs.append(match_result)
+
+    # 5. 按匹配分数降序排列
+    matched_jobs.sort(
+        key=lambda item: item["match_score"],
+        reverse=True
+    )
+
+    # 6. 统计全部匹配结果
+    total_matched = len(matched_jobs)
+
+    average_score = (
+        sum(item["match_score"] for item in matched_jobs)
+        / total_matched
+        if total_matched else 0
+    )
+
+    recommendation_counts = {
+        level: sum(
+            1 for item in matched_jobs
+            if item["recommendation"] == level
+        )
+        for level in allowed_recommendations
+    }
+
+    # 7. 按推荐等级筛选
+    filtered_jobs = matched_jobs
+
+    if recommendation:
+        filtered_jobs = [
+            item for item in matched_jobs
+            if item["recommendation"] == recommendation
+        ]
+
+    # 8. 对排序和筛选后的结果分页
+    total = len(filtered_jobs)
+    start = (page - 1) * page_size
+    end = start + page_size
+
+    page_data = filtered_jobs[start:end]
+
+    return {
+        "success": True,
+        "data": page_data,
+        "pagination": {
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": (
+                (total + page_size - 1) // page_size
+            ),
+        },
+        "statistics": {
+            "total_matched": total_matched,
+            "average_match_score": round(average_score, 2),
+            "recommendation_counts": recommendation_counts,
+        },
+    }
+
+
 RESUME_DIR = Path("data/uploads/resumes")
 MAX_RESUME_SIZE = 10 * 1024 * 1024
 
